@@ -552,7 +552,11 @@ local function performGroundJump(root: BasePart)
 	jumpBufferTimer = 0
 	grounded = false
 	state = "Air"
-	currentVel = Vector3.new(currentVel.X, movementCfg.jumpVel, currentVel.Z)
+	if humanoid then
+		humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+	end
+	local live = root.AssemblyLinearVelocity
+	currentVel = Vector3.new(live.X, movementCfg.jumpVel, live.Z)
 	root.AssemblyLinearVelocity = currentVel
 	cameraDipY = -0.18
 end
@@ -637,9 +641,9 @@ local function setupCharacter(char: Model)
 	humanoid = hum
 	rootPart = root
 
-	-- Prevent Roblox default Humanoid behaviors from fighting FPS parkour
+	-- Configure Humanoid for crisp FPS parkour (WalkSpeed driven dynamically in stepPhysics)
 	hum.AutoRotate = false
-	hum.WalkSpeed = 0
+	hum.WalkSpeed = movementCfg.walk
 	hum.JumpPower = 0
 	hum.JumpHeight = 0
 	hum.BreakJointsOnDeath = false
@@ -884,45 +888,22 @@ local function stepPhysics(realDt: number)
 		end
 	end
 
-	-- Keep player grounded smoothly across slopes/stairs without launch bounce
-	if hitGround and groundY and liveVel.Y <= 8 and jumpBufferTimer <= 0 then
-		local desiredRootY = groundY + movementCfg.footOffset
-		local diffY = desiredRootY - root.Position.Y
-		if math.abs(diffY) > 0.04 and diffY >= -movementCfg.stepDownSnap and diffY <= movementCfg.stepUpHeight then
-			root.CFrame = CFrame.new(root.Position.X, desiredRootY, root.Position.Z) * CFrame.Angles(0, yaw, 0)
-			if wasGrounded then
-				stepVisualOffsetY -= diffY
-			end
-			liveVel = Vector3.new(liveVel.X, 0, liveVel.Z)
-		end
-	end
+	-- Humanoid handles grounded slope contact natively when hum:Move() is active
 
 	-- Horizontal acceleration / deceleration
 	local curHoriz = Vector3.new(liveVel.X, 0, liveVel.Z)
 	local targetHoriz = wishDir * (maxSpeed * ts.playerScale)
 	local nextHoriz: Vector3
 	if grounded then
-		local rate = if wishDir.Magnitude > 0.05 then movementCfg.groundAccel else movementCfg.groundDecel
-		local diff = targetHoriz - curHoriz
-		local step = rate * dt
-		if diff.Magnitude <= step then
-			nextHoriz = targetHoriz
-		else
-			nextHoriz = curHoriz + diff.Unit * step
-		end
-		-- Smooth stair riser climb
+		-- Drive Humanoid ground locomotion directly so Humanoid never brakes AssemblyLinearVelocity to zero
+		hum.WalkSpeed = math.max(1, maxSpeed * ts.playerScale)
+		hum:Move(wishDir, false)
+		nextHoriz = Vector3.new(liveVel.X, 0, liveVel.Z)
 		if wishDir.Magnitude > 0.1 then
 			tryStepUp(root, wishDir, moveDt)
 		end
-		-- Project velocity cleanly along slope plane to avoid downhill bounce
-		if groundNormal and groundNormal.Y < 0.995 and nextHoriz.Magnitude > 0.1 then
-			local slopeRight = nextHoriz:Cross(Vector3.yAxis)
-			if slopeRight.Magnitude > 0.001 then
-				local slopeDir = groundNormal:Cross(slopeRight).Unit
-				nextHoriz = slopeDir * (if slopeDir:Dot(nextHoriz) >= 0 then nextHoriz.Magnitude else -nextHoriz.Magnitude)
-			end
-		end
 	else
+		hum:Move(Vector3.zero, false)
 		local diff = targetHoriz - curHoriz
 		local maxStep = movementCfg.airAccel * dt * (if ts.playerScale < 1 then 1.35 else 1.0)
 		if wishDir.Magnitude > 0.05 then
@@ -980,9 +961,14 @@ local function stepPhysics(realDt: number)
 		clearGravityOverride()
 	end
 
-	currentVel = Vector3.new(nextHoriz.X, nextY, nextHoriz.Z)
-	root.AssemblyLinearVelocity = currentVel
-	currentMoveSpeed = nextHoriz.Magnitude
+	if not grounded then
+		currentVel = Vector3.new(nextHoriz.X, nextY, nextHoriz.Z)
+		root.AssemblyLinearVelocity = currentVel
+		currentMoveSpeed = nextHoriz.Magnitude
+	else
+		currentVel = root.AssemblyLinearVelocity
+		currentMoveSpeed = Vector3.new(currentVel.X, 0, currentVel.Z).Magnitude
+	end
 end
 
 local function stepCamera(dt: number)
